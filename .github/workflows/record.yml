@@ -1,20 +1,28 @@
 name: Record Roblox players
+# GitHub's own timer is unreliable, so each run also books the next one.
+# The delay is the wait timer on the "next-run" environment (Settings > Environments > next-run > Wait timer).
+# It doesn't use any runner time while it waits. Without that timer the chain stops itself after one step.
 on:
   schedule:
-    - cron: '11,41 * * * *' # twice an hour, because GitHub skips some scheduled runs
+    - cron: '11,41 * * * *' # backup, also restarts the chain if it ever breaks
   workflow_dispatch:
   push:
     branches: [main]
     paths: ['record.mjs', 'always.json', '.github/workflows/record.yml']
 permissions:
   contents: write
-concurrency: record
+  actions: write
 jobs:
   record:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    concurrency: record
+    outputs:
+      at: ${{ steps.t.outputs.at }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: main
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -25,3 +33,26 @@ jobs:
           git add -A data
           git commit -m "Player counts $(date -u +'%F %H:%M')"
           git push
+      - id: t
+        if: always()
+        run: echo "at=$(date +%s)" >> "$GITHUB_OUTPUT"
+  next:
+    needs: record
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    environment: next-run
+    concurrency: # only one next run can ever be waiting
+      group: next
+      cancel-in-progress: true
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          AT: ${{ needs.record.outputs.at }}
+        run: |
+          waited=$(( $(date +%s) - ${AT:-0} ))
+          if [ "$waited" -ge 1200 ] || [ "$GITHUB_EVENT_NAME" = push ]; then
+            gh workflow run record.yml --repo "$GITHUB_REPOSITORY" --ref main
+          else
+            echo "::warning::No wait timer on the next-run environment, so the chain stops here."
+          fi
